@@ -13,6 +13,8 @@ This script is intended to be called from the cron daemon to periodically
 check for new logs, but could be triggered from a web browser as well.
 
 Update History:
+* Sun Aug 16 2026 Mike Heitmann, N0SO <n0so@arrl.net>
+- V3.1.1 - Updating for use on moqp.org instead of w0ma.org.
 * Wed Mar 11 2026 Mike Heitmann, N0SO <n0so@arrl.net>
 - V3.0.0 - Updated for Python3. The W0MA.ORG ISP updated
 -          our server. Generally a good thing, but it
@@ -30,23 +32,23 @@ Update History:
 -          of excel and pdf docs.
 
 """
-VERSION = '3.0.0'
+VERSION = '3.1.1'
 
 from imap_tools import MailBox, AND
 import pymysql, datetime
 from robotconfig import *
 from cabrillofilter import *
+from sshtunnel import SSHTunnelForwarder
 
 class emailRobot():
 
    def __init__(self, auto=False):
       if(auto):
           self.main()
-     
+
    def getVersion(self):
       return self.VERSION
-      
-      
+
    def createDBEntry(self, att_num, msgparts, logdict, filename):
        #Get current time stamp
        timestring = datetime.datetime.utcnow().strftime("%Y-%m-%d-%H-%M-%S")
@@ -62,27 +64,38 @@ class emailRobot():
        else:
            rcvd_by = 'EMAIL'
 
-       
        #Get station call from log and strip off /M, /R, etc 
        cabFilter = CabrilloFilter()
        stacall=cabFilter.stripCallsign(logdict["CALLSIGN"])
        stacall = stacall.upper()
 
        #Write to database
-       cnx = pymysql.connect(user=dbusername, password=dbpassword, 
-                             host=dbhostname, database=dbname)
-       curser=cnx.cursor()
-       query = """INSERT INTO logs_received (STA_CALL,
+       # Configure the SSH Tunnel
+       with SSHTunnelForwarder(
+           TUNNEL_HOST_PORT,                     # Server IP and SSH port
+           ssh_username=TUNNEL_USER,             # Virtualmin admin or root user
+           #ssh_password=TUNNEL_PASS,             # Or use ssh_pkey='/path/to/id_rsa'
+           ssh_pkey=TUNNEL_KEY,                  # Comment out ssh_password= if using keys
+           remote_bind_address=TUNNEL_BIND_ADDR  # MySQL location inside the server
+           ) as tunnel:
+
+           cnx = pymysql.connect(user=dbusername,
+                             password=dbpassword,
+                             port=tunnel.local_bind_port,       # Dynamically generated local port
+                             host=dbhostname,
+                             database=dbname)
+           curser=cnx.cursor()
+           query = """INSERT INTO logs_received (STA_CALL,
 	      			             OP_NAME,
 	      			             EMAIL,
 	                         RECEIVED_BY,
 	                         FILENAME,
 	                         DATE_REC,
 	                         EMAILSUBJ,
-                                 ATT_NUM)	
-	       
+                                 ATT_NUM)
+
 	             VALUES (%s,%s,%s,%s,%s,%s,%s,%s)"""
-       params = (  stacall,
+           params = (  stacall,
 	            logdict['NAME'],
 	            email,
 	            rcvd_by,
@@ -90,11 +103,11 @@ class emailRobot():
 	            timestring,
 	            msgparts.subject,
                     att_num)
-	                    
-       #print('query = %s'%(query))
-       curser.execute(query, params)
-       cnx.commit()
-       cnx.close()
+
+           #print('query = %s'%(query))
+           curser.execute(query, params)
+           cnx.commit()
+           cnx.close()
 
    def saveFile(self, fileData, callsign):
        cabFilter = CabrilloFilter()
@@ -121,15 +134,15 @@ class emailRobot():
            if "HEADER" in logdict:
                logHeader = logdict["HEADER"]
                fileName = self.saveFile(logdata,logHeader['CALLSIGN'])
-               
+
        return logHeader, fileName
 
    def main(self):
        status = False
-       #mailSender = robotMail() # For sending results to recipients and 
+       #mailSender = robotMail() # For sending results to recipients and
        with MailBox(imap_host, port=993).login(\
-                      imap_user, 
-                      imap_pass, 
+                      imap_user,
+                      imap_pass,
                       initial_folder='INBOX') as mailbox:
            # Iterate over all unseen messages
            for msg in mailbox.fetch(AND(seen=False)):

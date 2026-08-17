@@ -1,5 +1,5 @@
 #!/bin/bash
-cd /home/w0ma/moqputils
+cd /home/maps
 source .venv/bin/activate
 cd emailrobot
 ./logrobot
